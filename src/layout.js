@@ -59,7 +59,7 @@ export function render(page, { bridge, path : route, query }){
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/assets/site.css">
 <link rel="stylesheet" href="/assets/panel.css">
-<script>window.SQID_PLAYGROUND = ${JSON.stringify({ site : { id : site.id, name : site.name, sandbox : !!site.sandbox }, page, path : route })};</script>
+<script>window.SQID_PLAYGROUND = ${JSON.stringify({ site : { id : site.id, name : site.name, sandbox : !!site.sandbox }, page, path : route }).replace(/</g, '\\u003c')};</script>
 ${bridge.snippet()}
 </head>
 <body data-page="${esc(page)}">

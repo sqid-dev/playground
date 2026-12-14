@@ -16,12 +16,12 @@ export function createApp(bridge){
   app.use(express.urlencoded({ extended : false }));
   app.use('/assets', express.static(path.join(here, '..', 'public'), { maxAge : 0 }));
 
-  // Only this machine talks to the local API (the site itself is fine to open from anywhere on the LAN).
-  app.use('/_sqid', (req, res, next) => {
-    let host = String(req.headers.host || '').split(':')[0];
-    if(!['localhost', '127.0.0.1', '[::1]', '::1'].includes(host)){ return res.status(403).json({ error : 'local_only' }); }
-    next();
-  });
+  // Every page and the API refuse to be framed by another site.
+  app.use((req, res, next) => { res.set('X-Frame-Options', 'SAMEORIGIN'); res.set('Content-Security-Policy', "frame-ancestors 'self'"); next(); });
+
+  // The local API acts with the signed-in person's own Sqid credentials, so only this machine's own Playground
+  // pages may call it. See localOnly below.
+  app.use('/_sqid', (req, res, next) => (localOnly(req) ? next() : res.status(403).json({ error : 'local_only' })));
 
   app.get('/_sqid/state', wrap(async () => bridge.state()));
   app.get('/_sqid/sample', wrap(async (req) => bridge.sample(req.query.event || 'identification')));
@@ -52,6 +52,35 @@ export function createApp(bridge){
 
   app.use((req, res) => res.status(404).type('html').send(render('notfound', { bridge, path : req.path, query : {} })));
   return app;
+}
+
+// Who may call /_sqid. The server listens on 127.0.0.1 only (index.js); this check holds even if that changes.
+//  - the connection itself comes from this machine (the socket address, which a caller cannot forge;
+//    the Host header alone can be set to anything)
+//  - Host names this machine on this port (stops a DNS-rebinding page posing as localhost)
+//  - a browser request comes from the Playground's own pages: Sec-Fetch-Site same-origin (or none, a typed
+//    address), and Origin, when sent, is this Playground
+//  - anything that is not a GET is JSON, which no cross-site form can send without a CORS preflight we never answer
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+const LOCAL_NAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+export function localOnly(req){
+  let sock = req.socket || {};
+  if(!LOOPBACK.has(sock.remoteAddress)){ return false; }
+  let port = Number(sock.localPort);
+  const isLocal = (u) => u.protocol === 'http:' && LOCAL_NAMES.has(u.hostname.toLowerCase()) && Number(u.port || 80) === port;
+  let host;
+  try{ host = new URL(`http://${req.headers.host || ''}`); }catch(error){ return false; }
+  if(!isLocal(host)){ return false; }
+  let site = req.headers['sec-fetch-site'];
+  if(site && site !== 'same-origin' && site !== 'none'){ return false; }
+  let origin = req.headers.origin;
+  if(origin){
+    let o;
+    try{ o = new URL(origin); }catch(error){ return false; }
+    if(!isLocal(o)){ return false; }
+  }
+  if(req.method !== 'GET' && req.method !== 'HEAD' && !/^application\/json\b/i.test(String(req.headers['content-type'] || ''))){ return false; }
+  return true;
 }
 
 function wrap(fn){

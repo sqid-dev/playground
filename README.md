@@ -54,7 +54,7 @@ signs in ahead of time; otherwise the playground asks on first run.
 - `src/sqid.js` is the bridge to the account: sign-in, the Sandbox, origins (read from the site
   and only ever added to), webhooks, the visitor record, creating a real site. It reuses the sqid CLI's modules, so there
   is one copy of auth.
-- `src/server.js` serves the pages and a small local API under `/_sqid` (localhost only).
+- `src/server.js` serves the pages and a small local API under `/_sqid` (this machine only: the server listens on 127.0.0.1, and the API answers only the Playground's own pages).
 - `src/layout.js` and `src/pages/` are Driftwood. The real Sqid snippet goes before `</head>`.
 - `public/panel.js` is the panel; `public/recipes.js` the recipes; `public/site.js` the site's own
   behaviour (variant picker, cart, sign-in calling `squid.identify`).

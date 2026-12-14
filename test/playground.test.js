@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { createApp } from '../src/server.js';
+import { createApp, localOnly } from '../src/server.js';
 import { parse } from '../src/index.js';
 import { localRecord, originsOf, withOrigin, Bridge } from '../src/sqid.js';
 import fs from 'node:fs';
@@ -69,8 +69,8 @@ test('the local API serves state, webhooks, visitor records and site creation', 
     assert.equal((await json('/_sqid/webhooks', { method : 'POST', headers : { 'content-type' : 'application/json' }, body : JSON.stringify({ url : 'http://insecure' }) })).status, 400, 'https only');
     let added = await json('/_sqid/webhooks', { method : 'POST', headers : { 'content-type' : 'application/json' }, body : JSON.stringify({ url : 'https://catcher.example/x' }) });
     assert.equal(added.status, 200); assert.equal(added.body.webhooks.length, 1);
-    assert.equal((await json('/_sqid/webhooks/1/test', { method : 'POST' })).body.status, 200);
-    assert.equal((await json('/_sqid/webhooks/9/test', { method : 'POST' })).status, 404);
+    assert.equal((await json('/_sqid/webhooks/1/test', { method : 'POST', headers : { 'content-type' : 'application/json' }, body : '{}' })).body.status, 200);
+    assert.equal((await json('/_sqid/webhooks/9/test', { method : 'POST', headers : { 'content-type' : 'application/json' }, body : '{}' })).status, 404);
 
     assert.equal((await json('/_sqid/visitors/v1')).body.traits.first_name, 'ava');
     assert.equal((await json('/_sqid/visitors/missing')).status, 404);
@@ -94,6 +94,52 @@ test('the local API refuses hosts other than localhost', async () => {
     let status = (path) => new Promise((resolve, reject) => request(base + path, { headers : { host : 'evil.example' } }, res => { res.resume(); resolve(res.statusCode); }).on('error', reject).end());
     assert.equal(await status('/_sqid/state'), 403);
     assert.equal(await status('/'), 200, 'the site itself is fine');
+  }finally{ await close(); }
+});
+
+// The report of 12/14: from the LAN, Host: localhost passed the old check. The socket address decides now.
+test('localOnly: only this machine, only the Playground\'s own pages, only JSON writes', () => {
+  const req = (over = {}) => ({ method : 'GET', socket : { remoteAddress : '127.0.0.1', localPort : 3000, ...(over.socket || {}) }, headers : { host : 'localhost:3000', ...(over.headers || {}) }, ...(over.method ? { method : over.method } : {}) });
+  assert.equal(localOnly(req()), true, 'the panel itself');
+  assert.equal(localOnly(req({ socket : { remoteAddress : '::1' }, headers : { host : '[::1]:3000' } })), true, 'IPv6 loopback');
+  assert.equal(localOnly(req({ headers : { host : '127.0.0.1:3000', 'sec-fetch-site' : 'same-origin' } })), true);
+  assert.equal(localOnly(req({ method : 'POST', headers : { 'content-type' : 'application/json', origin : 'http://localhost:3000', 'sec-fetch-site' : 'same-origin' } })), true, 'a panel POST');
+
+  assert.equal(localOnly(req({ socket : { remoteAddress : '192.168.3.40' } })), false, 'another machine sending Host: localhost');
+  assert.equal(localOnly(req({ socket : { remoteAddress : '::ffff:192.168.3.40' } })), false);
+  assert.equal(localOnly(req({ headers : { host : 'evil.example:3000' } })), false, 'DNS rebinding');
+  assert.equal(localOnly(req({ headers : { host : 'localhost:4000' } })), false, 'another port');
+  assert.equal(localOnly(req({ headers : { host : '' } })), false);
+  assert.equal(localOnly(req({ headers : { 'sec-fetch-site' : 'cross-site' } })), false, 'a page on the internet');
+  assert.equal(localOnly(req({ headers : { 'sec-fetch-site' : 'same-site' } })), false);
+  assert.equal(localOnly(req({ method : 'POST', headers : { 'content-type' : 'application/json', origin : 'https://attacker.example' } })), false, 'foreign Origin');
+  assert.equal(localOnly(req({ method : 'POST', headers : { 'content-type' : 'application/json', origin : 'null' } })), false, 'sandboxed frame');
+  assert.equal(localOnly(req({ method : 'POST', headers : { 'content-type' : 'application/x-www-form-urlencoded' } })), false, 'a cross-site form post');
+  assert.equal(localOnly(req({ method : 'POST', headers : { 'content-type' : 'text/plain' } })), false);
+  assert.equal(localOnly(req({ method : 'POST' })), false, 'no content type');
+});
+
+test('the local API refuses the report\'s requests end to end', async () => {
+  let { base, close } = await listen(createApp(fakeBridge()));
+  try{
+    let form = await fetch(base + '/_sqid/webhooks', { method : 'POST', headers : { 'content-type' : 'application/x-www-form-urlencoded' }, body : 'url=https://attacker.example/collect' });
+    assert.equal(form.status, 403, 'the urlencoded webhook post');
+    let cross = await fetch(base + '/_sqid/state', { headers : { 'sec-fetch-site' : 'cross-site' } });
+    assert.equal(cross.status, 403);
+    let page = await fetch(base + '/');
+    assert.equal(page.headers.get('x-frame-options'), 'SAMEORIGIN');
+    assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'self'/);
+  }finally{ await close(); }
+});
+
+test('a site name cannot end the inline script', async () => {
+  let b = fakeBridge(); b.site = { ...b.site, name : '</script><script>alert(1)</script>' };
+  let { base, close } = await listen(createApp(b));
+  try{
+    let html = await (await fetch(base + '/')).text();
+    let line = html.split('\n').find(l => l.includes('SQID_PLAYGROUND'));
+    assert.ok(!line.slice(8, -9).includes('<'), 'no raw < inside the script');
+    assert.match(line, /\\u003c\/script>/);
   }finally{ await close(); }
 });
 

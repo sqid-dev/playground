@@ -94,7 +94,7 @@ export async function listenFree(server, start, tries){
         let onError = (error) => { server.off('listening', onListen); error.code === 'EADDRINUSE' ? resolve(false) : reject(error); };
         let onListen = () => { server.off('error', onError); resolve(true); };
         server.once('error', onError); server.once('listening', onListen);
-        server.listen(port);
+        server.listen(port, '127.0.0.1');   // this machine only: the local API acts with your Sqid sign-in
       });
       if(ok){ return port; }
     }
